@@ -1,0 +1,147 @@
+import streamlit as st
+import pandas as pd
+from datetime import datetime, timedelta
+import calendar
+
+# Set up page config
+st.set_page_config(page_title="Bicoastal Work Location Tracker", layout="wide")
+
+st.title("🗓️ Bicoastal Work & Swipe Tracker")
+st.markdown("Track McLean vs. Plano days, 13-week rolling badge swipes, and McLean IP percentages.")
+
+# 1. Initialize Data Stream (Sept 2026 - Jan 2028)
+start_date = datetime(2026, 9, 1)
+end_date = datetime(2028, 1, 31)
+
+if 'tracker_data' not in st.session_state:
+    # Generate all dates in the range
+    date_list = pd.date_range(start=start_date, end=end_date).tolist()
+    # Default everything to 'Weekend/Holiday' initially
+    init_data = {d.strftime('%Y-%m-%d'): 'Weekend/Off' for d in date_list}
+    st.session_state.tracker_data = init_data
+
+# 2. Color Guide Legend & Mapping
+categories = {
+    "McLean In-Office": "#003366",  # Dark Blue
+    "McLean WFH": "#3399FF",        # Light Blue
+    "Plano In-Office": "#990000",   # Dark Red
+    "Plano WFH": "#FF6666",         # Light Red
+    "Weekend/Off": "#E0E0E0"        # Gray
+}
+
+st.sidebar.markdown("### 🎨 Color Code Legend")
+for cat, color in categories.items():
+    st.sidebar.markdown(f"<span style='color:{color}; font-weight:bold;'>■</span> {cat}", unsafe_allow_html=True)
+
+# 3. Interactive Logging Interface
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 📝 Log Your Day")
+selected_date = st.sidebar.date_input("Select Date", min_value=start_date, max_value=end_date, value=start_date)
+status_selection = st.sidebar.selectbox("Select Status", list(categories.keys()))
+
+if st.sidebar.button("Save Status"):
+    st.session_state.tracker_data[selected_date.strftime('%Y-%m-%d')] = status_selection
+    st.sidebar.success(f"Updated {selected_date.strftime('%Y-%m-%d')} to {status_selection}")
+
+# Convert session data to DataFrame for calculations
+df = pd.DataFrame(list(st.session_state.tracker_data.items()), columns=['Date', 'Status'])
+df['Date'] = pd.to_datetime(df['Date'])
+df['Month_Year'] = df['Date'].dt.to_period('M')
+
+# 4. Global Metrics & Compliance Checks
+st.markdown("## 📊 Compliance Trackers")
+
+# --- 13-Week Badge Swipe Check ---
+# Definition: 20 day minimum badge swipe (In-Office) in any rolling 13-week period
+today_or_end = min(datetime.today(), end_date)
+thirteen_weeks_ago = today_or_end - timedelta(weeks=13)
+recent_df = df[(df['Date'] >= thirteen_weeks_ago) & (df['Date'] <= today_or_end)]
+total_swipes_13wk = recent_df['Status'].isin(['McLean In-Office', 'Plano In-Office']).sum()
+
+# --- McLean IP Address Check (Target: >= 55% of work days) ---
+work_days = df[df['Status'] != 'Weekend/Off']
+mclean_days_count = work_days['Status'].isin(['McLean In-Office', 'McLean WFH']).sum()
+total_work_days = len(work_days)
+mclean_ip_pct = (mclean_days_count / total_work_days * 100) if total_work_days > 0 else 0
+
+col1, col2 = st.columns(2)
+with col1:
+    st.metric(
+        label="Rolling 13-Week Badge Swipes (Min 20 Required)", 
+        value=f"{total_swipes_13wk} Days", 
+        delta=f"{total_swipes_13wk - 20} vs Requirement" if total_swipes_13wk >= 20 else f"{total_swipes_13wk - 20} SHORT"
+    )
+with col2:
+    st.metric(
+        label="McLean IP Sourcing (Target >= 55%)", 
+        value=f"{mclean_ip_pct:.1f}%", 
+        delta=f"{mclean_ip_pct - 55:.1f}% safety margin" if mclean_ip_pct >= 55 else f"{mclean_ip_pct - 55:.1f}% BELOW TARGET"
+    )
+
+st.markdown("---")
+
+# 5. Monthly Calendar Viewer & Breakdown
+st.markdown("## 📅 Calendar & Monthly Breakdown")
+
+# Month Selector
+months_available = sorted(df['Month_Year'].unique())
+selected_month = st.selectbox("Select Month to View", months_available, index=0)
+
+# Filter data for selected month
+month_df = df[df['Month_Year'] == selected_month].sort_values('Date')
+
+# Monthly Statistics
+st.markdown(f"### 📈 Breakdown for {selected_month}")
+m_counts = month_df['Status'].value_counts()
+total_days_in_month = len(month_df)
+
+stats_data = []
+for cat in categories.keys():
+    count = m_counts.get(cat, 0)
+    pct = (count / total_days_in_month) * 100
+    stats_data.append({"Status": cat, "Days Logged": int(count), "Percentage": f"{pct:.1f}%"})
+
+st.table(pd.DataFrame(stats_data))
+
+# Render Calendar Grid visual
+st.markdown("### Visual Calendar Grid")
+year = selected_month.year
+month = selected_month.month
+
+cal = calendar.Calendar(firstweekday=6) # Sunday start
+month_days = cal.monthdayscalendar(year, month)
+
+# Weekday headers
+cols = st.columns(7)
+weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+for i, day in enumerate(weekdays):
+    cols[i].markdown(f"**{day}**")
+
+# Render days
+for week in month_days:
+    cols = st.columns(7)
+    for i, day in enumerate(week):
+        if day == 0:
+            cols[i].write("") # Empty day from prev/next month
+        else:
+            current_date_str = f"{year}-{month:02d}-{day:02d}"
+            day_status = st.session_state.tracker_data.get(current_date_str, "Weekend/Off")
+            bg_color = categories.get(day_status, "#E0E0E0")
+            
+            # Create a colored block for the day
+            cols[i].markdown(
+                f"""
+                <div style="
+                    background-color: {bg_color}; 
+                    padding: 10px; 
+                    border-radius: 5px; 
+                    text-align: center; 
+                    color: {'white' if bg_color != '#E0E0E0' else 'black'};
+                    font-weight: bold;
+                    margin-bottom: 5px;
+                ">
+                    {day}<br><span style="font-size: 10px; font-weight: normal;">{day_status.split()[-1]}</span>
+                </div>
+                """, 
+                unsafe_allow_html=True
+            )
